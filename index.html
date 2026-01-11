@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>백테스트 통합 필터링 도구 (기준 파일 기반)</title>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.min.js"></script>
+    <style>
+        body { font-family: 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
+        .container { background: white; padding: 2.5rem; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.08); width: 100%; max-width: 650px; text-align: center; }
+        h2 { margin-bottom: 1.5rem; color: #333; font-weight: 700; }
+        .form-group { margin-bottom: 1.5rem; text-align: left; padding: 15px; border: 1px solid #eef0f2; border-radius: 10px; background: #fafbfc; }
+        label { display: block; margin-bottom: 0.8rem; font-weight: 700; color: #333; }
+        .label-desc { font-size: 0.85rem; color: #666; margin-bottom: 10px; font-weight: 400; }
+        input { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; background: white; font-family: inherit; }
+        
+        .btn-main { width: 100%; padding: 16px; color: white; border: none; border-radius: 8px; font-size: 1.1rem; font-weight: bold; cursor: pointer; background-color: #007bff; transition: 0.3s; margin-top: 10px; }
+        .btn-main:hover { background-color: #0056b3; }
+
+        #downloadArea { margin-top: 25px; text-align: left; display: none; border-top: 2px solid #eee; padding-top: 20px; }
+        .download-item { display: flex; justify-content: space-between; align-items: center; padding: 12px; background: #f8f9fa; margin-bottom: 8px; border-radius: 8px; border: 1px solid #e9ecef; }
+        .file-name { font-size: 0.9rem; color: #444; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; font-weight: 600; }
+        .btn-download { padding: 8px 16px; background-color: #28a745; color: white; text-decoration: none; border-radius: 6px; font-size: 0.85rem; font-weight: bold; }
+        .btn-download:hover { background-color: #218838; }
+
+        .status-msg { margin-top: 1.5rem; font-size: 0.9rem; color: #666; white-space: pre-line; }
+        .success { color: #28a745; font-weight: bold; }
+        .error { color: #dc3545; font-weight: bold; }
+        .info { font-size: 0.85rem; color: #555; margin-top: 20px; text-align: left; background: #eef7ff; padding: 15px; border-radius: 8px; border-left: 4px solid #007bff; line-height: 1.6; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🎯 기준 파일 기반 통합 필터링</h2>
+    
+    <div class="form-group">
+        <label>1. 기준 엑셀 파일 선택</label>
+        <div class="label-desc">이 파일에 존재하는 그룹만 결과에 포함됩니다.</div>
+        <input type="file" id="refFile" accept=".xlsx">
+    </div>
+
+    <div class="form-group">
+        <label>2. 일반 엑셀 파일들 선택 (다중)</label>
+        <div class="label-desc">기준 파일과 비교하여 필터링될 대상 파일들입니다.</div>
+        <input type="file" id="genFiles" accept=".xlsx" multiple>
+    </div>
+
+    <button class="btn-main" onclick="processFilters()">분석 및 필터링 시작</button>
+    
+    <div id="statusMsg" class="status-msg">파일을 업로드하고 버튼을 눌러주세요.</div>
+
+    <div id="downloadArea">
+        <h3 style="font-size: 1rem; margin-bottom: 15px; color:#333;">📥 필터링 완료 파일 목록</h3>
+        <div id="downloadList"></div>
+    </div>
+
+    <div class="info">
+        • <b>그룹 한정</b>: 기준 파일에 없는 그룹은 일반 파일에서 삭제됩니다.<br>
+        • <b>무손절 필터</b>: 모든 파일 중 한 곳이라도 손절이 있으면 해당 그룹은 일괄 제거됩니다.<br>
+        • <b>승률 공식</b>: <code>(총익절횟수 / (총익절 + 총손절))</code>로 상단 요약이 갱신됩니다.
+    </div>
+</div>
+
+<script>
+    function cleanNumber(v) {
+        if (!v) return 0;
+        if (typeof v === 'number') return v;
+        return parseFloat(String(v).replace(/[^\d.-]/g, '')) || 0;
+    }
+
+    function calculateWinRate(win, loss) {
+        const total = win + loss;
+        return total === 0 ? "-" : ((win / total) * 100).toFixed(3) + "%";
+    }
+
+    function applyExcelStyle(ws, h1, h2) {
+        ws['!cols'] = [{wch:22},{wch:18},{wch:18},{wch:17},{wch:17},{wch:17},{wch:17},{wch:17},{wch:17},{wch:17},{wch:17},{wch:17}];
+        const range = XLSX.utils.decode_range(ws['!ref']);
+        for (let R = range.s.r; R <= range.e.r; ++R) {
+            for (let C = range.s.c; C <= range.e.c; ++C) {
+                const addr = XLSX.utils.encode_cell({r: R, c: C});
+                if (!ws[addr]) continue;
+                let style = {
+                    font: { name: "맑은 고딕", sz: 11 },
+                    alignment: { vertical: "center" },
+                    border: {
+                        top: { style: "thin", color: { rgb: "D3D3D3" } }, bottom: { style: "thin", color: { rgb: "D3D3D3" } },
+                        left: { style: "thin", color: { rgb: "D3D3D3" } }, right: { style: "thin", color: { rgb: "D3D3D3" } }
+                    }
+                };
+                if (R === h1 || R === h2) {
+                    style.alignment.horizontal = "center";
+                    style.font.bold = true;
+                    style.fill = { fgColor: { rgb: "F2F2F2" } };
+                } else {
+                    if (C === 0) style.alignment.horizontal = (R === h1 + 1 ? "center" : "left");
+                    else if (C === 1 || C === 2) style.alignment.horizontal = "center";
+                    else style.alignment.horizontal = "right";
+                }
+                ws[addr].s = style;
+            }
+        }
+    }
+
+    async function processFilters() {
+        const refInput = document.getElementById('refFile');
+        const genInput = document.getElementById('genFiles');
+        const status = document.getElementById('statusMsg');
+        const downloadArea = document.getElementById('downloadArea');
+        const downloadList = document.getElementById('downloadList');
+
+        if (!refInput.files.length) {
+            status.innerHTML = "<span class='error'>기준 파일을 업로드해주세요.</span>";
+            return;
+        }
+
+        downloadList.innerHTML = "";
+        downloadArea.style.display = "none";
+        status.innerText = "데이터 전수 조사 중...";
+
+        try {
+            const allFiles = [refInput.files[0], ...Array.from(genInput.files)];
+            const parsedData = [];
+            const globalLossGroupSet = new Set(); // 손절이 발생한 모든 그룹명
+            const refGroupSet = new Set();        // 기준 파일에 존재하는 그룹명
+
+            // 1. 모든 파일 파싱 및 전역 블랙리스트(손절 발생) 작성
+            for (let i = 0; i < allFiles.length; i++) {
+                const file = allFiles[i];
+                const data = await file.arrayBuffer();
+                const wb = XLSX.read(data, {type: 'array'});
+                const ws = wb.Sheets[wb.SheetNames[0]];
+                const rows = XLSX.utils.sheet_to_json(ws, {header: 1});
+                
+                const groupHeaderIdx = rows.findIndex(r => r[0] === "Group Name");
+                const groups = rows.slice(groupHeaderIdx + 1).filter(r => r.length > 0);
+
+                groups.forEach(row => {
+                    const name = String(row[0]).trim();
+                    const lossCnt = cleanNumber(row[10]);
+                    
+                    // 기준 파일인 경우 기준 그룹 셋에 추가
+                    if (i === 0) refGroupSet.add(name);
+                    
+                    // 손절이 한 번이라도 발생하면 블랙리스트 추가
+                    if (lossCnt > 0) globalLossGroupSet.add(name);
+                });
+
+                parsedData.push({ name: file.name, rows, groupHeaderIdx, isRef: (i === 0) });
+            }
+
+            // 2. 파일별 필터링 및 재생성
+            parsedData.forEach(fileObj => {
+                const { name, rows, groupHeaderIdx } = fileObj;
+                const originalGroups = rows.slice(groupHeaderIdx + 1);
+
+                // 필터링 조건: 기준 파일에 존재해야 함 AND 전체 파일 중 손절이 한 번도 없어야 함
+                const filtered = originalGroups.filter(row => {
+                    if (row.length === 0) return false;
+                    const name = String(row[0]).trim();
+                    return refGroupSet.has(name) && !globalLossGroupSet.has(name);
+                });
+
+                // 수치 재계산
+                let stats = { winAmt:0, lossAmt:0, fee:0, realized:0, unrealized:0, net:0, winCnt:0, lossCnt:0 };
+                filtered.forEach(row => {
+                    stats.winAmt += cleanNumber(row[3]); stats.lossAmt += cleanNumber(row[4]);
+                    stats.fee += cleanNumber(row[5]); stats.realized += cleanNumber(row[6]);
+                    stats.unrealized += cleanNumber(row[7]); stats.net += cleanNumber(row[8]);
+                    stats.winCnt += cleanNumber(row[9]); stats.lossCnt += cleanNumber(row[10]);
+                });
+
+                const summaryHeader = ["전체 그룹 수", "시작일", "종료일", "총익절금액", "총손절금액", "총수수료", "총확정손익금", "총미실현손익", "총순이익", "총익절횟수", "총손절횟수", "전체승률"];
+                const newSummaryRow = [
+                    filtered.length, rows[1][1], rows[1][2],
+                    stats.winAmt, stats.lossAmt, stats.fee,
+                    stats.realized, stats.unrealized, stats.net,
+                    stats.winCnt, stats.lossCnt, calculateWinRate(stats.winCnt, stats.lossCnt)
+                ];
+                const groupHeader = ["Group Name", "시작일", "종료일", "익절금액", "손절금액", "수수료", "확정손익금", "미실현손익", "순이익", "익절횟수", "손절횟수", "승률"];
+
+                const finalSheetData = [summaryHeader, newSummaryRow, [], [], groupHeader, ...filtered];
+                const newWs = XLSX.utils.aoa_to_sheet(finalSheetData);
+                applyExcelStyle(newWs, 0, 4);
+
+                const newWb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(newWb, newWs, "Total_Result");
+
+                const wbOut = XLSX.write(newWb, { bookType: 'xlsx', type: 'binary', cellStyles: true });
+                const blob = new Blob([s2ab(wbOut)], { type: "application/octet-stream" });
+                const url = URL.createObjectURL(blob);
+                
+                createDownloadLink(name, url);
+            });
+
+            status.innerHTML = `<span class='success'>✅ 필터링 완료! (제외된 손절 그룹: ${globalLossGroupSet.size}개)</span>`;
+            downloadArea.style.display = "block";
+
+        } catch (err) {
+            console.error(err);
+            status.innerHTML = `<span class='error'>처리 중 오류: ${err.message}</span>`;
+        }
+    }
+
+    function createDownloadLink(fileName, url) {
+        const downloadList = document.getElementById('downloadList');
+        const div = document.createElement('div');
+        div.className = 'download-item';
+        div.innerHTML = `<span class="file-name">필터_${fileName}</span><a href="${url}" download="필터_${fileName}" class="btn-download">다운로드</a>`;
+        downloadList.appendChild(div);
+    }
+
+    function s2ab(s) {
+        const buf = new ArrayBuffer(s.length);
+        const view = new Uint8Array(buf);
+        for (let i = 0; i < s.length; i++) view[i] = s.charCodeAt(i) & 0xFF;
+        return buf;
+    }
+</script>
+
+</body>
+</html>
